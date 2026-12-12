@@ -2,9 +2,15 @@
   "changes_from_baseline": [
     "standing.observer.link_assertion: accepted -> not_accepted"
   ],
-  "description": "PROPOSAL, NOT RUN. Declared relying context for context/observer-standing-not-accepted. Identical to baseline-context.json except that the relying party does not accept the observer's standing to assert the link between the observation and the approval. The observer is still accepted for the observation itself, and the approver for the approved value.",
+  "description": "PROPOSAL, NOT RUN. Declared relying context for context/observer-standing-not-accepted. Only standing.observer.link_assertion changes from accepted to not_accepted. The observer remains accepted for the observation and the approver for the approved value. The local independence profile and absent basis are the same as the baseline, with required false.",
   "independence": {
-    "required": false
+    "required": false,
+    "between": [
+      "observer",
+      "approver"
+    ],
+    "profile": "observer-approver-control-v1",
+    "basis": null
   },
   "keys": {
     "approver": {
