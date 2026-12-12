@@ -9,6 +9,13 @@ Standard library only. Ed25519 verification follows RFC 8032, section 5.1.7.
 
 Usage:
     python3 -I reader.py CORPUS_DIR --out REPORT.json
+    python3 -I reader.py CORPUS_DIR --context RELYING_CONTEXT.json \
+        --evidence EVIDENCE.json --id CASE_ID --out REPORT.json
+
+The second form appraises one case under a declared relying context
+(proposals/context-tests). The reader applies the context's standing and
+independence rules itself before any value comparison; no wrapper or
+adapter is involved. See "Context mode" in this run's README.
 
 CORPUS_DIR holds keys/approver.pem, keys/observer.pem and
 cases/<scenario>/<view>/. If CORPUS_DIR/expected.json exists, the results
@@ -332,6 +339,177 @@ def _evaluate(case_dir, keys, notes):
     return result
 
 
+# --------------------------------------------------------------------------
+# Context mode: appraisal under a declared relying context
+# (proposals/context-tests, as amended in 58dd094). The v2 evidence rules
+# above run unchanged first; the context decides whether the relation is
+# established, and only then are the values compared.
+# --------------------------------------------------------------------------
+
+KNOWN_PROFILES = {"observer-approver-control-v1"}
+STANDING = {
+    ("approver", "approved_value"),
+    ("observer", "observation"),
+    ("observer", "link_assertion"),
+}
+STANDING_VALUES = {"accepted", "not_accepted"}
+EVIDENCE_FILES = tuple(i + ext for i in ITEMS for ext in (".json", ".sig"))
+
+
+class RunLimitation(Exception):
+    """The reader cannot apply this input. Reported with no audit verdict."""
+
+    def __init__(self, code, detail):
+        Exception.__init__(self, detail)
+        self.code = code
+        self.detail = detail
+
+
+def _load_json_strict(path, what):
+    raw = _read(path)
+    if raw is None:
+        raise RunLimitation("unsupported_context", "%s not found: %s" % (what, path))
+    try:
+        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_dupes, parse_constant=_no_constants)
+    except (UnicodeDecodeError, ValueError, Malformed) as e:
+        raise RunLimitation("unsupported_context", "%s is not strict JSON: %s" % (what, e))
+    if not isinstance(obj, dict):
+        raise RunLimitation("unsupported_context", "%s is not a JSON object" % what)
+    return raw, obj
+
+
+def check_context(ctx):
+    """Validate the declared context. Missing members and unknown profiles
+    never default to an interpretation (proposed disposition 5)."""
+    def bad(msg):
+        raise RunLimitation("unsupported_context", msg)
+
+    if ctx.get("kind") != "relying_context":
+        bad("kind is not relying_context")
+    st = ctx.get("standing")
+    if not isinstance(st, dict):
+        bad("standing is missing")
+    for role, what in sorted(STANDING):
+        v = st.get(role, {}).get(what) if isinstance(st.get(role), dict) else None
+        if v not in STANDING_VALUES:
+            bad("standing.%s.%s is %r, expected one of %s" % (role, what, v, sorted(STANDING_VALUES)))
+    ind = ctx.get("independence")
+    if not isinstance(ind, dict):
+        bad("independence is missing")
+    for k in ("required", "between", "profile", "basis"):
+        if k not in ind:
+            bad("independence.%s is missing" % k)
+    if not isinstance(ind["required"], bool):
+        bad("independence.required is not a boolean")
+    if ind["profile"] not in KNOWN_PROFILES:
+        bad("independence.profile %r is not one this reader implements" % ind["profile"])
+    if not isinstance(ind["between"], list) or sorted(ind["between"]) != ["approver", "observer"]:
+        bad("independence.between is not [observer, approver]")
+    if ind["required"] and ind["basis"] is not None:
+        # Positive and conflicting bases are outside the first two-control
+        # proposal; this reader has no rule to accept one.
+        bad("independence.basis is supplied, and this reader has no acceptance rule for a basis")
+    keys = ctx.get("keys")
+    if not isinstance(keys, dict) or set(keys) != {"approver", "observer"}:
+        bad("keys must name approver and observer")
+    return ind
+
+
+def resolve_evidence(root, ev):
+    """Resolve evidence by reference: every pinned file must be present in
+    the corpus's base case with the pinned SHA-256 (proposed disposition 6)."""
+    base = ev.get("base_case")
+    files = ev.get("files")
+    if not isinstance(base, str) or not re.match(r"[a-z0-9_-]+/[a-z0-9_-]+\Z", base):
+        raise RunLimitation("evidence_reference_unresolved", "base_case %r is not scenario/view" % base)
+    if not isinstance(files, dict) or set(files) != set(EVIDENCE_FILES):
+        raise RunLimitation("evidence_reference_unresolved", "files must pin exactly %s" % ", ".join(EVIDENCE_FILES))
+    cdir = os.path.join(root, "cases", *base.split("/"))
+    for name in EVIDENCE_FILES:
+        raw = _read(os.path.join(cdir, name))
+        if raw is None:
+            raise RunLimitation("evidence_reference_unresolved", "%s/%s not found" % (base, name))
+        got = hashlib.sha256(raw).hexdigest()
+        if got != files[name]:
+            raise RunLimitation("evidence_reference_unresolved",
+                                "%s/%s has SHA-256 %s, pinned %s" % (base, name, got, files[name]))
+    # Only the pinned files are read; anything else in the case directory
+    # (such as full's context.txt) plays no part.
+    return base, cdir
+
+
+def appraise(case_dir, keys, ctx):
+    """v2 evidence rules first, then the relying context, then values."""
+    ind = check_context(ctx)
+    notes = []
+    v2 = _evaluate(case_dir, keys, notes)
+    result = {"signatures": v2["signatures"], "binding": v2["binding"], "diagnostics": []}
+    applied = ["v2 evidence rules (unchanged)"]
+    if v2["binding"] != "verified" or v2["verdict"] not in ("matches_approval", "differs_from_approval"):
+        # The context does not repair or override an evidence finding.
+        result.update(relation="not_established", relation_appraisal="not_performed",
+                      value_comparison="not_performed", verdict=v2["verdict"])
+        if notes:
+            result["notes"] = notes
+        result["applied_rules"] = applied
+        return result
+
+    st = ctx["standing"]
+    diag = []
+    applied.append("standing.observer.link_assertion")
+    if st["observer"]["link_assertion"] != "accepted":
+        diag.append("link_standing_not_accepted")
+    applied.append("independence.required (profile %s)" % ind["profile"])
+    if ind["required"] and ind["basis"] is None:
+        # No accepted basis is a missing premise, not evidence of dependence.
+        diag.append("independence_basis_absent")
+    relation = "established" if not diag else "not_established"
+
+    if relation == "established":
+        applied.append("standing.approver.approved_value, standing.observer.observation")
+        if st["approver"]["approved_value"] != "accepted":
+            diag.append("approved_value_standing_not_accepted")
+        if st["observer"]["observation"] != "accepted":
+            diag.append("observation_standing_not_accepted")
+
+    if diag:
+        result.update(relation=relation, relation_appraisal="performed",
+                      value_comparison="not_performed", verdict="indeterminate")
+    else:
+        same = v2["verdict"] == "matches_approval"
+        applied.append("value comparison")
+        result.update(relation="established", relation_appraisal="performed",
+                      value_comparison="equal" if same else "different", verdict=v2["verdict"])
+    result["diagnostics"] = diag
+    if notes:
+        result["notes"] = notes
+    result["applied_rules"] = applied
+    return result
+
+
+def run_context(root, keys, ctx_path, ev_path, case_id):
+    """One context case. Returns the report row; a run limitation gives a row
+    with no audit verdict."""
+    row = {"id": case_id}
+    try:
+        ctx_raw, ctx = _load_json_strict(ctx_path, "relying context")
+        row["context_sha256"] = hashlib.sha256(ctx_raw).hexdigest()
+        ev_raw, ev = _load_json_strict(ev_path, "evidence reference")
+        row["evidence_ref_sha256"] = hashlib.sha256(ev_raw).hexdigest()
+        check_context(ctx)
+        for role in ("approver", "observer"):
+            want = ctx["keys"][role].get("sha256") if isinstance(ctx["keys"][role], dict) else None
+            got = hashlib.sha256(open(os.path.join(root, "keys", role + ".pem"), "rb").read()).hexdigest()
+            if want != got:
+                raise RunLimitation("unsupported_context", "keys.%s.sha256 does not match keys/%s.pem" % (role, role))
+        base, cdir = resolve_evidence(root, ev)
+        row["base_case"] = base
+        row.update(appraise(cdir, keys, ctx))
+    except RunLimitation as e:
+        row["run_limitation"] = {"code": e.code, "detail": e.detail}
+    return row
+
+
 RELIES_ON = (
     "Signatures are checked against the corpus's preconfigured test keys: "
     "keys/approver.pem for the approval, keys/observer.pem for the "
@@ -354,7 +532,16 @@ def main(argv):
             return 2
         out = args[i + 1]
         del args[i : i + 2]
-    if len(args) != 1:
+    opts = {}
+    for flag in ("--context", "--evidence", "--id"):
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                print("%s needs a value" % flag, file=sys.stderr)
+                return 2
+            opts[flag] = args[i + 1]
+            del args[i : i + 2]
+    if len(args) != 1 or (opts and set(opts) != {"--context", "--evidence", "--id"}):
         print(__doc__, file=sys.stderr)
         return 2
     root = args[0]
@@ -366,6 +553,28 @@ def main(argv):
     except (OSError, ValueError) as e:
         print("key error: %s" % e, file=sys.stderr)
         return 2
+
+    if opts:
+        row = run_context(root, keys, opts["--context"], opts["--evidence"], opts["--id"])
+        report = {
+            "reader": "stafordtituss-reader, context mode",
+            "rules": "v2 byte and verdict rules (as in the default mode), then the relying-context "
+            "rules of proposals/context-tests at stafordtituss/standard@58dd094",
+            "relies_on": "Only the standing and independence the declared relying context states. "
+            "It does not establish real-world authority, independence or the truth of the observation.",
+            "result": row,
+        }
+        text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        if out:
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            sys.stdout.write(text)
+        if "run_limitation" in row:
+            print("%s: run limitation %s: %s" % (row["id"], row["run_limitation"]["code"],
+                  row["run_limitation"]["detail"]), file=sys.stderr)
+            return 3
+        return 0
 
     cases_root = os.path.join(root, "cases")
     results = {}

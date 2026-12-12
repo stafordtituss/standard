@@ -113,3 +113,65 @@ names, `kind` equal to the item, and lowercase 64-hex digests. None of the
 Code and data in this folder are offered under the licence of the folder it
 is added to (Apache-2.0 for reference files and tooling, per
 `CONTRIBUTING.md`).
+
+## Context mode (for the proposed context tests; not yet run on them)
+
+`reader.py` also appraises one case under a declared relying context, for
+`proposals/context-tests` as amended in 58dd094. The reader applies the
+context's rules itself. No wrapper or adapter is involved.
+
+```
+python3 -I reader.py CORPUS_DIR \
+  --context proposals/context-tests/cases/context/<case>/relying-context.json \
+  --evidence proposals/context-tests/cases/context/<case>/evidence.json \
+  --id context/<case> --out REPORT.json
+```
+
+For the explicit-context baseline, pass `--context
+proposals/context-tests/baseline-context.json` with the same
+`evidence.json`, since both controls pin the same six files, and
+`--id baseline/deployment-limited-context`.
+
+Order of evaluation:
+
+1. **Context checked first.** The context must be complete, with
+   `kind: relying_context`. Every standing entry must be `accepted` or
+   `not_accepted`, and every independence member must be present. The
+   profile must be `observer-approver-control-v1`. The key digests must
+   match `keys/*.pem`. A missing member, an unknown profile or a supplied
+   basis (for which this reader has no acceptance rule) is a **run
+   limitation** (`unsupported_context`, exit 3), with no audit verdict.
+2. **Evidence resolved by reference.** The six pinned files are read from
+   `cases/<base_case>/`, and each must match its pinned SHA-256. Any
+   mismatch is a run limitation (`evidence_reference_unresolved`).
+3. **v2 evidence rules, unchanged.** An evidence finding (for example
+   `invalid_evidence`) stands. The context neither repairs nor overrides it,
+   and `relation_appraisal` is `not_performed`.
+4. **Relation.** This runs only if the binding is verified.
+   `link_standing_not_accepted` applies if the observer's link assertion
+   is not accepted. `independence_basis_absent` applies if independence is
+   required and `basis` is null. Either one makes the relation
+   `not_established`. An absent basis is a missing premise, not evidence
+   of dependence.
+5. **Values.** They are compared only when the relation is established,
+   and only if the approver's standing for the approved value and the
+   observer's standing for the observation are both accepted. Otherwise
+   `value_comparison` is `not_performed` and the verdict is
+   `indeterminate`.
+
+Each row records `context_sha256` and `evidence_ref_sha256`, the
+`base_case`, and `applied_rules`: the rules actually applied, in order.
+Those show the context was used, not only logged.
+
+**What was run.** The 20 corpus cases and the nine edge cases give the
+same results as `report-v2.json` and `report-edge.json`, so the default
+mode is unchanged. Context mode was tested only on contexts and bases
+outside the three proposed rows:
+- both diagnostics together;
+- approved-value standing withdrawn;
+- `different-value` and `full` under full standing;
+- a bad signature under a withdrawn link;
+- five run-limitation inputs.
+
+The baseline and the two controls have **not** been run, so they can be
+pinned first, as agreed.
