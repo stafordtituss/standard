@@ -1,7 +1,13 @@
 {
-  "description": "PROPOSAL, NOT RUN. The relying context the v2 README already assumes, written out so the two context tests can each be read as one change to it. Under this context deployment/limited gives matches_approval, as pinned.",
+  "description": "PROPOSAL, NOT RUN. The v2 assumed standing is written out, with a proposed local independence profile declared but not required. No accepted independence basis is supplied. The same profile and basis appear in both controls, so each control changes one policy condition. The explicit-context baseline is a proposed control; the historical deployment/limited verdict matches_approval remains pinned under the v2 rules.",
   "independence": {
-    "required": false
+    "required": false,
+    "between": [
+      "observer",
+      "approver"
+    ],
+    "profile": "observer-approver-control-v1",
+    "basis": null
   },
   "keys": {
     "approver": {
