@@ -144,20 +144,29 @@ Order of evaluation:
 2. **Evidence resolved by reference.** The six pinned files are read from
    `cases/<base_case>/`, and each must match its pinned SHA-256. Any
    mismatch is a run limitation (`evidence_reference_unresolved`).
-3. **v2 evidence rules, unchanged.** An evidence finding (for example
-   `invalid_evidence`) stands. The context neither repairs nor overrides it,
-   and `relation_appraisal` is `not_performed`.
+3. **v2 evidence checks, unchanged.** Signatures, record format, binding
+   and subject are checked, and the verified records are kept internally.
+   The values are not compared at this step. An evidence finding (for
+   example `invalid_evidence`) stands. The context neither repairs nor
+   overrides it, and `relation_appraisal` is `not_performed`. The row
+   keeps the same detail the default mode reports: the target and supplied
+   digests when the binding names a different record, and the missing
+   records when one is withheld.
 4. **Relation.** This runs only if the binding is verified.
    `link_standing_not_accepted` applies if the observer's link assertion
    is not accepted. `independence_basis_absent` applies if independence is
    required and `basis` is null. Either one makes the relation
    `not_established`. An absent basis is a missing premise, not evidence
    of dependence.
-5. **Values.** They are compared only when the relation is established,
-   and only if the approver's standing for the approved value and the
-   observer's standing for the observation are both accepted. Otherwise
-   `value_comparison` is `not_performed` and the verdict is
-   `indeterminate`.
+5. **Values.** `compare_values()` is the only place the approved and
+   observed values are compared. In context mode it is called only when the
+   relation is established, and only if the approver's standing for the
+   approved value and the observer's standing for the observation are both
+   accepted. Otherwise it is never called, `value_comparison` is
+   `not_performed` and the verdict is `indeterminate`. (At 3c5295b the
+   comparison already ran inside the v2 step and its result was reused or
+   withheld; Mikhail Sergeev pointed this out, and the order is now as
+   described here.)
 
 Each row records `context_sha256` and `evidence_ref_sha256`, the
 `base_case`, and `applied_rules`: the rules actually applied, in order.
@@ -172,6 +181,18 @@ outside the three proposed rows:
 - `different-value` and `full` under full standing;
 - a bad signature under a withdrawn link;
 - five run-limitation inputs.
+
+`test_comparison_order.py` checks the order itself, not only the final row.
+It wraps `compare_values()` with a call counter and appraises one synthetic,
+non-study case (`edge/unrelated-file-added`, from the test seeds above)
+under five contexts. With all standings accepted it is called once. With
+the link standing withdrawn, independence required with no basis, or
+either value standing withdrawn, it is called zero times. The default v2
+mode still calls it once and gives the same verdict.
+
+```
+python3 -I test_comparison_order.py
+```
 
 The baseline and the two controls have **not** been run, so they can be
 pinned first, as agreed.

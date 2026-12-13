@@ -250,7 +250,7 @@ def evaluate(case_dir, keys):
     return result
 
 
-def _evaluate(case_dir, keys, notes):
+def _verify_evidence(case_dir, keys, notes):
     raw, sig, status = {}, {}, {}
     for item in ITEMS:
         raw[item] = _read(os.path.join(case_dir, item + ".json"))
@@ -331,11 +331,25 @@ def _evaluate(case_dir, keys, notes):
     if rec["approval"]["subject"] != rec["observation"]["subject"]:
         return invalid("bound records disagree on subject")
 
+    # Evidence checks end here. The value comparison is a separate step, so
+    # context mode can decide whether it is permitted before it runs.
     result["binding"] = "verified"
-    if rec["approval"]["approved_value"] == rec["observation"]["observed_value"]:
-        result["verdict"] = "matches_approval"
-    else:
-        result["verdict"] = "differs_from_approval"
+    result["_records"] = (rec["approval"], rec["observation"])
+    return result
+
+
+def compare_values(approval, observation):
+    """The only place approved_value and observed_value are compared."""
+    return "equal" if approval["approved_value"] == observation["observed_value"] else "different"
+
+
+def _evaluate(case_dir, keys, notes):
+    """Default v2 mode: evidence checks, then the comparison (verdicts unchanged)."""
+    result = _verify_evidence(case_dir, keys, notes)
+    records = result.pop("_records", None)
+    if records is not None:
+        same = compare_values(*records) == "equal"
+        result["verdict"] = "matches_approval" if same else "differs_from_approval"
     return result
 
 
@@ -442,10 +456,16 @@ def appraise(case_dir, keys, ctx):
     """v2 evidence rules first, then the relying context, then values."""
     ind = check_context(ctx)
     notes = []
-    v2 = _evaluate(case_dir, keys, notes)
+    v2 = _verify_evidence(case_dir, keys, notes)
+    records = v2.pop("_records", None)
     result = {"signatures": v2["signatures"], "binding": v2["binding"], "diagnostics": []}
+    # Keep the v2 detail an evidence finding carries (target and supplied
+    # digests, missing records), as the default mode reports it.
+    for k in ("mismatches", "missing_records"):
+        if k in v2:
+            result[k] = v2[k]
     applied = ["v2 evidence rules (unchanged)"]
-    if v2["binding"] != "verified" or v2["verdict"] not in ("matches_approval", "differs_from_approval"):
+    if records is None:
         # The context does not repair or override an evidence finding.
         result.update(relation="not_established", relation_appraisal="not_performed",
                       value_comparison="not_performed", verdict=v2["verdict"])
@@ -476,10 +496,12 @@ def appraise(case_dir, keys, ctx):
         result.update(relation=relation, relation_appraisal="performed",
                       value_comparison="not_performed", verdict="indeterminate")
     else:
-        same = v2["verdict"] == "matches_approval"
+        # Link standing, the independence basis and both value standings all
+        # permit it, so the comparison runs now, and only here.
         applied.append("value comparison")
-        result.update(relation="established", relation_appraisal="performed",
-                      value_comparison="equal" if same else "different", verdict=v2["verdict"])
+        cmp = compare_values(*records)
+        result.update(relation="established", relation_appraisal="performed", value_comparison=cmp,
+                      verdict="matches_approval" if cmp == "equal" else "differs_from_approval")
     result["diagnostics"] = diag
     if notes:
         result["notes"] = notes
