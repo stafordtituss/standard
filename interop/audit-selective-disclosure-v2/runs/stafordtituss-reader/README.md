@@ -194,5 +194,19 @@ mode still calls it once and gives the same verdict.
 python3 -I test_comparison_order.py
 ```
 
-The baseline and the two controls have **not** been run, so they can be
+The baseline and the two controls were left unrun here so they could be
 pinned first, as agreed.
+
+### External replay (Laurent Lemonnier)
+
+Laurent Lemonnier pinned `d1461ebbc34608f0544138ee31bc013fa3baf328` and ran
+the three rows against this reader offline. All 21 fields agreed with his
+separately held expectations. The baseline gave `matches_approval` and
+`equal`. The two controls gave `indeterminate`, with
+`link_standing_not_accepted` and `independence_basis_absent`, and both
+skipped value comparison. The three signatures and the binding verified in
+all three rows. The call-count test recorded zero comparisons on each of the
+four denials, and the 20-case and nine-case reports reproduced byte for byte.
+
+This is an external replay of this reader, not a second implementation. A
+second implementation of the context checks is still open.
